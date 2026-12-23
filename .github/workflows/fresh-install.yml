@@ -1,0 +1,44 @@
+# The whole thing on a PC that has never seen Ollama: blocked profiles, real
+# download, real model, real answer, uninstall. Slow, so only when it matters.
+name: Fresh install
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [install.ps1, uninstall.ps1, .github/workflows/fresh-install.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RAW: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}
+    steps:
+      - name: Start like a new Windows PC
+        run: |
+          if (Get-Command ollama -ErrorAction Ignore) { throw 'Ollama is already here' }
+          powershell.exe -NoProfile -Command "Set-ExecutionPolicy Restricted -Scope CurrentUser -Force -ErrorAction SilentlyContinue; Get-ExecutionPolicy -Scope CurrentUser"
+          $folder = Join-Path ([Environment]::GetFolderPath('MyDocuments')) WindowsPowerShell
+          $null = New-Item -ItemType Directory $folder -Force
+          Set-Content (Join-Path $folder Microsoft.PowerShell_profile.ps1) '$global:Mine = "kept"'
+      - name: Install
+        run: powershell.exe -NoProfile -Command "& ([scriptblock]::Create((irm $env:RAW/install.ps1))) -SourceUrl $env:RAW"
+      - name: A new window explains an error
+        run: |
+          $out = powershell.exe -Command '$Mine; ai-explain "Get-Item : Cannot find path C:\nope because it does not exist."' | Out-String
+          $out
+          if ($out -notmatch 'kept') { throw 'The old profile content is gone' }
+          if ($out -notmatch '\[AI EXPLANATION\]') { throw 'No explanation' }
+      - name: Uninstall
+        run: |
+          powershell.exe -NoProfile -Command "irm $env:RAW/uninstall.ps1 | iex"
+          $out = powershell.exe -Command '$Mine; [bool](Get-Command ai-explain -ErrorAction Ignore)' | Out-String
+          $out
+          if ($out -notmatch '(?s)kept.*False') { throw 'Uninstall left something behind' }
