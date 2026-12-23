@@ -7,10 +7,16 @@ BeforeDiscovery {
 
 BeforeAll {
     $script:Root = Split-Path $PSScriptRoot
+    # GitHub runs every step with Stop, and under Stop nothing is captured on purpose.
+    $script:OldPreference = $global:ErrorActionPreference
+    $global:ErrorActionPreference = 'Continue'
     Import-Module (Join-Path $Root 'src\TerminalAI.psd1') -DisableNameChecking -Force
 }
 
-AfterAll { Remove-Module TerminalAI -Force -ErrorAction Ignore }
+AfterAll {
+    $global:ErrorActionPreference = $script:OldPreference
+    Remove-Module TerminalAI -Force -ErrorAction Ignore
+}
 
 Describe 'Source files' {
     It '<_> is ASCII and parses in this PowerShell' -ForEach 'install.ps1', 'uninstall.ps1', 'src\TerminalAI.psm1', 'src\TerminalAI.psd1' {
@@ -59,6 +65,12 @@ InModuleScope TerminalAI {
             ConvertTo-CapturedCommand 'git status' | Should -Be 'git status'
             ai-on 6> $null
             ConvertTo-CapturedCommand 'git status' | Should -BeLike 'ai-run { git status }; *'
+        }
+
+        It 'leaves everything alone under ErrorActionPreference Stop' {
+            $global:ErrorActionPreference = 'Stop'
+            try { ConvertTo-CapturedCommand 'git status' | Should -Be 'git status' }
+            finally { $global:ErrorActionPreference = 'Continue' }
         }
 
         It 'leaves a user function or alias alone' {
