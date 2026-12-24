@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Installs TerminalAI for the current user. No administrator rights needed.
+Installs or updates TerminalAI for the current user. No administrator rights needed.
 .EXAMPLE
 irm https://raw.githubusercontent.com/AlbertinoTheCoder/TerminalAI/main/install.ps1 | iex
 .NOTES
@@ -10,22 +10,37 @@ param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'TerminalAI'),
     [string[]]$ProfilePath,          # default: Windows PowerShell, plus PowerShell 7 if present
     [string]$SourceUrl = 'https://raw.githubusercontent.com/AlbertinoTheCoder/TerminalAI/main',
-    [switch]$SkipOllama              # files and profile only
+    [switch]$SkipOllama,             # no Ollama, no model
+    [ValidateSet('Ask', 'Yes', 'No')][string]$OhMyPosh = 'Ask'   # Yes and No answer the question up front
 )
 
 # A child scope keeps these functions and preferences out of the caller's session.
 & {
-    param($InstallDir, $ProfilePath, $SourceUrl, $SkipOllama, $ScriptRoot)
+    param($InstallDir, $ProfilePath, $SourceUrl, $SkipOllama, $OhMyPosh, $ScriptRoot)
 
+    Set-StrictMode -Off   # the caller's window may have it on
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'   # the progress bar slows 5.1 downloads a lot
-    $model = 'qwen2.5-coder:3b'
+    $model = 'Ps-Helper'
     $api = 'http://127.0.0.1:11434'
-    $files = 'src/TerminalAI.psm1', 'src/TerminalAI.psd1', 'uninstall.ps1'
 
     function Write-Step([string]$Text) { Write-Host '  > ' -ForegroundColor Cyan -NoNewline; Write-Host $Text }
     function Write-Done([string]$Text) { Write-Host '  + ' -ForegroundColor Green -NoNewline; Write-Host $Text }
     function Write-Note([string]$Text) { Write-Host '  ! ' -ForegroundColor Yellow -NoNewline; Write-Host $Text }
+
+    function Get-SourceFile([string]$From, [string]$To) {
+        $target = Join-Path $stage $To
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+        if ($local) { Copy-Item -LiteralPath (Join-Path $root $From) -Destination $target }
+        else { Invoke-WebRequest "$root/$($From.Replace(' ', '%20'))" -OutFile $target -UseBasicParsing }
+    }
+
+    function Read-Manifest([string]$Path) {
+        # Only parsed, never run. Import-PowerShellDataFile is itself a script in
+        # 5.1, and Test-ModuleManifest wants every listed file to be there already.
+        $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+        $ast.Find({ $args[0] -is [Management.Automation.Language.HashtableAst] }, $false).SafeGetValue()
+    }
 
     function Test-Ollama {
         try { $null = Invoke-RestMethod "$api/api/version" -TimeoutSec 3 -UseBasicParsing; $true } catch { $false }
@@ -41,28 +56,28 @@ param(
 
     function Install-Ollama {
         if (Get-Command winget.exe -ErrorAction Ignore) {
-            Write-Step 'Installing Ollama with winget (about 2 GB, this can take a while)...'
+            Write-Step (Get-Message 'installOllamaWinget')
             & winget.exe install --id Ollama.Ollama --exact --source winget --silent --accept-package-agreements --accept-source-agreements | Out-Host
             if (Find-Ollama) { return }
-            Write-Note 'winget did not install Ollama. Trying the official installer.'
+            Write-Note (Get-Message 'installOllamaFallback')
         }
-        Write-Step 'Downloading the official Ollama installer (about 2 GB)...'
+        Write-Step (Get-Message 'installOllamaDownload')
         $setup = Join-Path ([IO.Path]::GetTempPath()) "OllamaSetup-$([guid]::NewGuid().ToString('N')).exe"
         try {
             Invoke-WebRequest 'https://ollama.com/download/OllamaSetup.exe' -OutFile $setup -UseBasicParsing
             $signature = Get-AuthenticodeSignature -LiteralPath $setup
             if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O="?Ollama Inc') {
-                throw 'The Ollama installer is not signed by Ollama Inc. It was not run.'
+                throw (Get-Message 'installOllamaSignature')
             }
             Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
         }
         finally { Remove-Item -LiteralPath $setup -Force -ErrorAction Ignore }
-        if (-not (Find-Ollama)) { throw 'Ollama was not installed. Install it from https://ollama.com/download and run this again.' }
+        if (-not (Find-Ollama)) { throw (Get-Message 'installOllamaFailed') }
     }
 
     function Start-Ollama([string]$Exe) {
         if (Test-Ollama) { return }
-        Write-Step 'Starting Ollama...'
+        Write-Step (Get-Message 'installOllamaStart')
         $app = Join-Path (Split-Path $Exe) 'ollama app.exe'
         if (Test-Path -LiteralPath $app) { Start-Process -FilePath $app -WindowStyle Hidden }
         else { Start-Process -FilePath $Exe -ArgumentList 'serve' -WindowStyle Hidden }
@@ -70,25 +85,49 @@ param(
             if (Test-Ollama) { return }
             Start-Sleep -Seconds 1
         }
-        throw 'Ollama did not start. Open the Ollama app and run this again.'
+        throw (Get-Message 'installOllamaNoStart')
+    }
+
+    function Test-Model([string]$Name) {
+        # Creating a model replaces one with the same name, so "not installed" must
+        # be certain: a list that cannot be read or understood stops the installer.
+        try { $tags = Invoke-RestMethod "$api/api/tags" -TimeoutSec 15 -UseBasicParsing } catch { $tags = $null }
+        $names = @($tags.models | ForEach-Object { $_.name } | Where-Object { $_ -is [string] -and $_ })
+        if ($tags.models -isnot [array] -or $names.Count -ne $tags.models.Count) { throw (Get-Message 'installModelUnknown' $model) }
+        ($names -replace ':latest$') -contains ($Name -replace ':latest$')
+    }
+
+    function Invoke-Ollama([string]$Exe, [string[]]$Arguments) {
+        # Use the same server TerminalAI talks to, whatever OLLAMA_HOST says.
+        $oldHost = $env:OLLAMA_HOST
+        # Its progress goes to stderr. ISE and "*> log.txt" in 5.1 make errors of
+        # that, and 'Stop' would end the installer. Only the exit code counts.
+        $ErrorActionPreference = 'Continue'
+        try {
+            $env:OLLAMA_HOST = '127.0.0.1:11434'
+            & $Exe $Arguments
+            if ($LASTEXITCODE -ne 0) { throw (Get-Message 'installModelFailed' $model) }
+        }
+        finally { $env:OLLAMA_HOST = $oldHost }
     }
 
     function Install-Model([string]$Exe) {
-        $tags = Invoke-RestMethod "$api/api/tags" -TimeoutSec 15 -UseBasicParsing
-        if (@($tags.models | ForEach-Object { $_.name }) -contains $model) {
-            Write-Done "$model is already downloaded"
-            return
+        # The person may have changed this model. It is never overwritten.
+        if (-not (Test-Model $model)) {
+            $modelFile = Join-Path $stage 'modelfile'
+            $base = [regex]::Match([IO.File]::ReadAllText($modelFile), '(?im)^\s*FROM\s+(\S+)').Groups[1].Value
+            if (-not (Test-Model $base)) {
+                Write-Step (Get-Message 'installModelDownload' $base)
+                Invoke-Ollama $Exe 'pull', $base
+            }
+            # Look again: the download takes minutes, and it may exist by now.
+            if (-not (Test-Model $model)) {
+                Invoke-Ollama $Exe 'create', $model, '-f', $modelFile
+                Write-Done (Get-Message 'installModelDone' $model)
+                return
+            }
         }
-        Write-Step "Downloading $model (about 1.9 GB)..."
-        # Pull into the same server TerminalAI talks to, whatever OLLAMA_HOST says.
-        $oldHost = $env:OLLAMA_HOST
-        try {
-            $env:OLLAMA_HOST = '127.0.0.1:11434'
-            & $Exe pull $model
-            if ($LASTEXITCODE -ne 0) { throw "Could not download $model. Check your connection and run this again." }
-        }
-        finally { $env:OLLAMA_HOST = $oldHost }
-        Write-Done "$model downloaded"
+        Write-Done (Get-Message 'installModelFound' $model)
     }
 
     function Enable-ProfileScript([string]$Shell) {
@@ -107,105 +146,134 @@ param(
         # load the policy cmdlets. The check skips the Process scope it sets.
         try { $answer = "$(& $Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $check | Select-Object -Last 1)" }
         catch { $answer = '' }
-        if ($answer -eq 'Changed') { Write-Note 'Execution policy for your user was Restricted. Set to RemoteSigned so your profile can load.' }
-        elseif ($answer -in 'Restricted', 'AllSigned') { Write-Note "Execution policy is $answer, so Windows will block the profile. Ask whoever manages this PC." }
+        if ($answer -eq 'Changed') { Write-Note (Get-Message 'installPolicyChanged') }
+        elseif ($answer -in 'Restricted', 'AllSigned') { Write-Note (Get-Message 'installPolicyBlocked' $answer) }
     }
 
     function Add-ProfileBlock([string]$Path, [string]$ModulePath) {
-        $latin1 = [Text.Encoding]::GetEncoding(28591)
-        $exists = Test-Path -LiteralPath $Path
-        # Assigned directly: an empty array returned from an if block becomes $null.
-        [byte[]]$bytes = @()
-        if ($exists) { $bytes = [IO.File]::ReadAllBytes($Path) }
-        # Latin-1 maps every byte to one character and back, so ANSI and UTF-8
-        # profiles survive byte for byte. UTF-16 needs its real encoding.
-        $encoding = $latin1
-        if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { $encoding = [Text.Encoding]::Unicode }
-        elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) { $encoding = [Text.Encoding]::BigEndianUnicode }
-        $old = $encoding.GetString($bytes)
-
-        # Replace an earlier block, and the line from the TerminalErrorAI prototype.
-        # A match never crosses a second start marker, so a damaged block cannot
-        # take the user's own lines with it.
-        $new = [regex]::Replace($old, '(?s)(\r?\n)?# >>> TerminalAI >>>(?:(?!# >>> TerminalAI >>>).)*?# <<< TerminalAI <<<(\r?\n)?', "`r`n")
-        if ($new -eq "`r`n") { $new = '' }
-        $new = [regex]::Replace($new, '(?im)^[ \t]*\.[ \t]+["'']?[^"''\r\n]*\\TerminalErrorAI\\hook\.ps1["'']?[ \t]*\r?$\n?', '')
-        $new = $new -replace '(\r?\n)+\z', "`r`n"
-        if ($new.Trim() -and $new -notmatch '\n\z') { $new += "`r`n" }
-        $new += @(
-            '# >>> TerminalAI >>>'
-            "if (Test-Path $ModulePath) { Import-Module $ModulePath -DisableNameChecking }"
-            '# <<< TerminalAI <<<'
-            ''
-        ) -join "`r`n"
-
-        if ($new -ceq $old) { Write-Done "Already enabled in $Path"; return }
-        if ($exists) {
-            $backup = "$Path.terminalai-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')"
-            [IO.File]::Copy($Path, $backup, $false)
-            Write-Done "Profile backed up to $backup"
+        $backup = Edit-ProfileFile $Path {
+            param($text)
+            # The line from the TerminalErrorAI prototype goes, everything else stays.
+            $text = [regex]::Replace($text, '(?im)^[ \t]*\.[ \t]+["'']?[^"''\r\n]*\\TerminalErrorAI\\hook\.ps1["'']?[ \t]*\r?$\n?', '')
+            Add-MarkedBlock $text 'TerminalAI' "if (Test-Path $ModulePath) { Import-Module $ModulePath -DisableNameChecking }"
         }
-        else { $null = New-Item -ItemType Directory -Path (Split-Path $Path) -Force }
-        [IO.File]::WriteAllBytes($Path, $encoding.GetBytes($new))
-        Write-Done "Enabled in $Path"
+        if ($null -eq $backup) { Write-Done (Get-Message 'installAlreadyEnabled' $Path); return }
+        if ($backup) { Write-Done (Get-Message 'installBackup' $backup) }
+        Write-Done (Get-Message 'installEnabled' $Path)
     }
 
-    Write-Host "`n  TerminalAI installer`n" -ForegroundColor Cyan
-    if ($env:OS -ne 'Windows_NT') { throw 'TerminalAI only supports Windows.' }
-    if ($PSVersionTable.PSVersion -lt [version]'5.1') { throw 'TerminalAI needs PowerShell 5.1 or newer.' }
-    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { throw 'This PC restricts PowerShell (Constrained Language Mode), so TerminalAI cannot run.' }
+    function Install-Prompt([string]$Answer) {
+        # Optional, so nothing in here may stop the installer.
+        if ($Answer -eq 'No') { return }
+        $settings = Read-Settings
+        $exe = Find-OhMyPosh
+        if ($Answer -eq 'Ask') {
+            if ($exe) {
+                if (-not $settings.ohMyPosh) { Write-Step (Get-Message 'ompFound') }
+                return
+            }
+            if ($settings.ohMyPoshAsked -or -not (Test-Interactive)) { return }
+            $yes = Confirm-Choice "  ? $(Get-Message 'ompAsk')" $false
+            Save-Setting ohMyPoshAsked $true
+            if (-not $yes) { return }
+        }
+        if (-not $exe) {
+            Write-Step (Get-Message 'ompInstalling')
+            $exe = Install-OhMyPosh
+            if (-not $exe) { Write-Note (Get-Message 'ompInstallFailed'); return }
+            Write-Done (Get-Message 'ompInstalled')
+        }
+        foreach ($path in $ProfilePath) {
+            try {
+                if (Add-OhMyPoshProfile -Path $path -ThemePath (Join-Path $InstallDir 'theme.omp.json')) { Write-Done (Get-Message 'ompConfigured' $path) }
+            }
+            catch { Write-Note (Get-Message 'profileFailed' $path $_.Exception.Message) }
+        }
+        Save-Setting ohMyPosh $true
+    }
+
+    # The messages cannot be loaded yet, and this mode would block loading them.
+    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { throw 'This PC restricts PowerShell (Constrained Language Mode), so TerminalAI cannot run. Questo PC limita PowerShell, quindi TerminalAI non funziona qui.' }
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    # Ollama comes first: if a download fails, the profile has not been touched.
-    if (-not $SkipOllama) {
-        $ollama = Find-Ollama
-        if ($ollama) { Write-Done 'Ollama is already installed' }
-        else { Install-Ollama; $ollama = Find-Ollama; Write-Done 'Ollama installed' }
-        Start-Ollama $ollama
-        Install-Model $ollama
-    }
-
-    # Fetch every file before replacing any, so a failure cannot leave a mix.
+    # Fetch every file before changing anything, so a failure cannot leave a mix.
     $stage = Join-Path ([IO.Path]::GetTempPath()) "TerminalAI-$([guid]::NewGuid().ToString('N'))"
-    $null = New-Item -ItemType Directory -Path $stage
+    $local = $ScriptRoot -and (Test-Path -LiteralPath (Join-Path $ScriptRoot 'src\TerminalAI.psm1'))
+    $root = if ($local) { $ScriptRoot } else { $SourceUrl }
     try {
-        $local = $ScriptRoot -and (Test-Path -LiteralPath (Join-Path $ScriptRoot 'src\TerminalAI.psm1'))
-        foreach ($file in $files) {
-            $target = Join-Path $stage (Split-Path $file -Leaf)
-            if ($local) { Copy-Item -LiteralPath (Join-Path $ScriptRoot $file) -Destination $target }
-            else { Invoke-WebRequest "$SourceUrl/$file" -OutFile $target -UseBasicParsing }
-        }
+        Get-SourceFile 'src/TerminalAI.psd1' 'TerminalAI.psd1'
+        $manifest = Read-Manifest (Join-Path $stage 'TerminalAI.psd1')
+        $files = @($manifest.FileList) -ne 'TerminalAI.psd1'
+        foreach ($file in $files) { Get-SourceFile "src/$file" $file }
+        Get-SourceFile 'uninstall.ps1' 'uninstall.ps1'
+        Get-SourceFile 'ollama model/modelfile' 'modelfile'
         $null = Test-ModuleManifest (Join-Path $stage 'TerminalAI.psd1')
-        $null = New-Item -ItemType Directory -Path $InstallDir -Force
-        foreach ($file in $files) {
-            Copy-Item -LiteralPath (Join-Path $stage (Split-Path $file -Leaf)) -Destination $InstallDir -Force
+        # A repository downloaded as a ZIP is marked as unsafe, and so are its copies.
+        Get-ChildItem -LiteralPath $stage -Recurse -File | Unblock-File
+
+        # As text, because a Restricted policy blocks every script file.
+        foreach ($file in 'Common.ps1', 'OhMyPosh.ps1') { . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $stage $file)))) }
+        $lang = Join-Path $stage 'lang'
+        Set-Variable Messages (Import-Message $lang (Resolve-Language (Read-Settings).language $lang))   # for Get-Message
+
+        Write-Host "`n  $(Get-Message 'installTitle')`n" -ForegroundColor Cyan
+        if ($env:OS -ne 'Windows_NT') { throw (Get-Message 'installWindowsOnly') }
+        if ($PSVersionTable.PSVersion -lt [version]'5.1') { throw (Get-Message 'installNeedsVersion') }
+
+        # Written with $env:LOCALAPPDATA so user names with accents are safe.
+        $modulePath = Join-Path $InstallDir 'TerminalAI.psd1'
+        if ($modulePath.StartsWith("$env:LOCALAPPDATA\", [StringComparison]::OrdinalIgnoreCase)) {
+            $profileModule = '"$env:LOCALAPPDATA' + $modulePath.Substring($env:LOCALAPPDATA.Length) + '"'
         }
+        else {
+            if ($modulePath -match '[^\x20-\x7e]') { throw (Get-Message 'installPlainPath') }
+            $profileModule = "'" + $modulePath.Replace("'", "''") + "'"
+        }
+
+        # Ollama comes first: if a download fails, the profile has not been touched.
+        if (-not $SkipOllama) {
+            $ollama = Find-Ollama
+            if ($ollama) { Write-Done (Get-Message 'installOllamaFound') }
+            else { Install-Ollama; $ollama = Find-Ollama; Write-Done (Get-Message 'installOllamaDone') }
+            Start-Ollama $ollama
+            Install-Model $ollama
+        }
+
+        $old = $null
+        if (Test-Path -LiteralPath $modulePath) { try { $old = Read-Manifest $modulePath } catch { $null = $_ } }
+        $null = New-Item -ItemType Directory -Path $InstallDir -Force
+        Get-ChildItem -LiteralPath $stage | Copy-Item -Destination $InstallDir -Recurse -Force
+        # Files that the old version had and this one does not.
+        foreach ($file in @($old.FileList)) {
+            if ($file -and $file -notin $manifest.FileList) { Remove-Item -LiteralPath (Join-Path $InstallDir $file) -Force -ErrorAction Ignore }
+        }
+
+        $version = $manifest.ModuleVersion
+        if (-not $old) { Write-Done (Get-Message 'installFiles' $version $InstallDir) }
+        else {
+            if ($old.ModuleVersion -eq $version) { Write-Done (Get-Message 'installSame' $version) }
+            else { Write-Done (Get-Message 'installUpdated' $old.ModuleVersion $version) }
+            if (Test-Path -LiteralPath (Get-SettingsPath)) { Write-Done (Get-Message 'installSettingsKept') }
+        }
+
+        if (-not $ProfilePath) {
+            $ProfilePath = @(Get-ProfilePath)
+            Enable-ProfileScript 'powershell.exe'
+            if (Get-Command pwsh.exe -ErrorAction Ignore) { Enable-ProfileScript 'pwsh.exe' }
+        }
+        # One locked profile must not cost the other shell its TerminalAI.
+        $failed = @()
+        foreach ($path in $ProfilePath) {
+            try { Add-ProfileBlock $path $profileModule }
+            catch { $failed += Get-Message 'profileFailed' $path $_.Exception.Message }
+        }
+        if ($failed.Count -eq @($ProfilePath).Count) { throw ($failed -join "`n") }
+        foreach ($text in $failed) { Write-Note $text }
+
+        try { Install-Prompt $OhMyPosh } catch { Write-Note (Get-Message 'settingsNotSaved' $_.Exception.Message) }
+
+        if ("$($old.ModuleVersion)" -like '1.*') { Write-Host ''; Write-Step (Get-Message 'installRenamed') }
+        Write-Host "`n  $(Get-Message 'installDone')`n" -ForegroundColor Green
     }
     finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Ignore }
-    Write-Done "TerminalAI copied to $InstallDir"
-
-    # Written with $env:LOCALAPPDATA so user names with accents are safe.
-    $modulePath = Join-Path $InstallDir 'TerminalAI.psd1'
-    if ($modulePath.StartsWith("$env:LOCALAPPDATA\", [StringComparison]::OrdinalIgnoreCase)) {
-        $modulePath = '"$env:LOCALAPPDATA' + $modulePath.Substring($env:LOCALAPPDATA.Length) + '"'
-    }
-    else {
-        if ($modulePath -match '[^\x20-\x7e]') { throw 'InstallDir may only contain plain ASCII characters.' }
-        $modulePath = "'" + $modulePath.Replace("'", "''") + "'"
-    }
-
-    if (-not $ProfilePath) {
-        # The real Documents folder, which OneDrive may have moved.
-        $documents = [Environment]::GetFolderPath('MyDocuments')
-        $ProfilePath = @(Join-Path $documents 'WindowsPowerShell\Microsoft.PowerShell_profile.ps1')
-        $shells = @('powershell.exe')
-        if (Get-Command pwsh.exe -ErrorAction Ignore) {
-            $ProfilePath += Join-Path $documents 'PowerShell\Microsoft.PowerShell_profile.ps1'
-            $shells += 'pwsh.exe'
-        }
-        foreach ($shell in $shells) { Enable-ProfileScript $shell }
-    }
-    foreach ($path in $ProfilePath) { Add-ProfileBlock $path $modulePath }
-
-    Write-Host "`n  Done. Open a new PowerShell window and make a mistake.`n" -ForegroundColor Green
-} $InstallDir $ProfilePath $SourceUrl $SkipOllama $PSScriptRoot
+} $InstallDir $ProfilePath $SourceUrl $SkipOllama $OhMyPosh $PSScriptRoot

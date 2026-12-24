@@ -1,12 +1,13 @@
-# The whole thing on a PC that has never seen Ollama: blocked profiles, real
-# download, real model, real answer, uninstall. Slow, so only when it matters.
+# The whole thing on a PC that has never seen Ollama: version 1, blocked profiles,
+# the update, real download, real model, real answer, uninstall. Slow, so only when
+# it matters. Nobody can answer questions here, so Oh My Posh is never installed.
 name: Fresh install
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [install.ps1, uninstall.ps1, .github/workflows/fresh-install.yml]
+    paths: [install.ps1, uninstall.ps1, src/Common.ps1, src/TerminalAI.psd1, 'ollama model/**', .github/workflows/fresh-install.yml]
 
 permissions:
   contents: read
@@ -20,25 +21,57 @@ jobs:
         shell: pwsh
     env:
       RAW: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}
+      RAW_V1: https://raw.githubusercontent.com/${{ github.repository }}/67240ac4ac4e8ed01a6aefcc88201f0fab21d07c
     steps:
-      - name: Start like a new Windows PC
+      - name: Start like a Windows PC with version 1
         run: |
           if (Get-Command ollama -ErrorAction Ignore) { throw 'Ollama is already here' }
-          powershell.exe -NoProfile -Command "Set-ExecutionPolicy Restricted -Scope CurrentUser -Force -ErrorAction SilentlyContinue; Get-ExecutionPolicy -Scope CurrentUser"
           $folder = Join-Path ([Environment]::GetFolderPath('MyDocuments')) WindowsPowerShell
           $null = New-Item -ItemType Directory $folder -Force
           Set-Content (Join-Path $folder Microsoft.PowerShell_profile.ps1) '$global:Mine = "kept"'
-      - name: Install
-        run: powershell.exe -NoProfile -Command "& ([scriptblock]::Create((irm $env:RAW/install.ps1))) -SourceUrl $env:RAW"
+          powershell.exe -NoProfile -Command "& ([scriptblock]::Create((irm $env:RAW_V1/install.ps1))) -SourceUrl $env:RAW_V1 -SkipOllama"
+          if (-not (Test-Path $env:LOCALAPPDATA\TerminalAI\TerminalAI.psm1)) { throw 'Version 1 is not there' }
+          powershell.exe -NoProfile -Command "Set-ExecutionPolicy Restricted -Scope CurrentUser -Force -ErrorAction SilentlyContinue; Get-ExecutionPolicy -Scope CurrentUser"
+      - name: Update to this version
+        run: |
+          $out = powershell.exe -NoProfile -Command "& ([scriptblock]::Create((irm $env:RAW/install.ps1))) -SourceUrl $env:RAW" | Out-String
+          $out
+          if ($out -notmatch 'updated from 1\.0\.0 to 2\.') { throw 'Not an update' }
+          if ($out -notmatch 'Ps-Helper created') { throw 'The model was not created' }
       - name: A new window explains an error
         run: |
-          $out = powershell.exe -Command '$Mine; ai-explain "Get-Item : Cannot find path C:\nope because it does not exist."' | Out-String
+          $out = powershell.exe -Command '$Mine; terminalai explain "Get-Item : Cannot find path C:\nope because it does not exist."' | Out-String
           $out
           if ($out -notmatch 'kept') { throw 'The old profile content is gone' }
           if ($out -notmatch '\[AI EXPLANATION\]') { throw 'No explanation' }
+      - name: Off and on survive in new windows
+        run: |
+          powershell.exe -Command 'terminalai poff'
+          $out = powershell.exe -Command 'terminalai explain "Get-Item : Cannot find path C:\nope because it does not exist."' | Out-String
+          $out
+          if ($out -match '\[AI EXPLANATION\]' -or $out -notmatch 'TerminalAI is off') { throw 'poff did not survive' }
+          powershell.exe -Command 'terminalai pon'
+          $out = powershell.exe -Command 'terminalai explain "Get-Item : Cannot find path C:\nope because it does not exist."' | Out-String
+          $out
+          if ($out -notmatch '\[AI EXPLANATION\]') { throw 'pon did not survive' }
+      - name: Installing again leaves the model and the settings alone
+        run: |
+          function Get-State {
+            $model = (Invoke-RestMethod http://127.0.0.1:11434/api/tags).models | Where-Object name -eq 'ps-helper:latest'
+            if (-not $model) { throw 'The model is gone' }
+            "$($model.digest) $($model.modified_at) $(Get-Content $env:LOCALAPPDATA\TerminalAI\settings.json -Raw)"
+          }
+          $before = Get-State
+          $out = powershell.exe -NoProfile -Command "& ([scriptblock]::Create((irm $env:RAW/install.ps1))) -SourceUrl $env:RAW" | Out-String
+          $out
+          if ($out -notmatch 'left as it is') { throw 'The model was not recognized' }
+          if ((Get-State) -ne $before) { throw 'The model or the settings changed' }
       - name: Uninstall
         run: |
-          powershell.exe -NoProfile -Command "irm $env:RAW/uninstall.ps1 | iex"
-          $out = powershell.exe -Command '$Mine; [bool](Get-Command ai-explain -ErrorAction Ignore)' | Out-String
+          $out = powershell.exe -NonInteractive -Command 'terminalai uninstall' | Out-String
           $out
-          if ($out -notmatch '(?s)kept.*False') { throw 'Uninstall left something behind' }
+          if ($out -notmatch '-Force' -or -not (Test-Path $env:LOCALAPPDATA\TerminalAI\TerminalAI.psm1)) { throw 'Uninstalled without an answer' }
+          powershell.exe -NoProfile -Command "& ([scriptblock]::Create((irm $env:RAW/uninstall.ps1))) -Force -RemoveSettings"
+          $out = powershell.exe -Command '$Mine; [bool](Get-Command terminalai -ErrorAction Ignore)' | Out-String
+          $out
+          if ($out -notmatch '(?s)kept.*False' -or (Test-Path $env:LOCALAPPDATA\TerminalAI)) { throw 'Uninstall left something behind' }

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://raw.githubusercontent.com/JanDeDobbeleer/oh-my-posh/main/themes/schema.json",
+  "version": 4,
+  "final_space": true,
+  "palette": {
+    "ink": "#e6edf3",
+    "dim": "#7d8894",
+    "cyan": "#5cc8d7",
+    "green": "#8fd19e",
+    "red": "#ee8d86"
+  },
+  "blocks": [
+    {
+      "type": "prompt",
+      "alignment": "left",
+      "newline": true,
+      "segments": [
+        {
+          "type": "path",
+          "style": "plain",
+          "foreground": "p:cyan",
+          "template": "{{ .Path }}",
+          "options": {
+            "style": "agnoster_short",
+            "max_depth": 4,
+            "home_icon": "~",
+            "folder_icon": "..",
+            "folder_separator_icon": "\\",
+            "windows_registry_icon": "registry:"
+          }
+        },
+        {
+          "type": "git",
+          "style": "plain",
+          "foreground": "p:dim",
+          "template": "  {{ .HEAD }}{{ if .BranchStatus }} {{ .BranchStatus }}{{ end }}{{ if .Staging.Changed }} <p:green>{{ .Staging.String }}</>{{ end }}{{ if .Working.Changed }} <p:ink>{{ .Working.String }}</>{{ end }}",
+          "options": {
+            "fetch_status": true,
+            "branch_icon": "",
+            "branch_identical_icon": "",
+            "branch_gone_icon": "",
+            "branch_ahead_icon": "\u2191",
+            "branch_behind_icon": "\u2193",
+            "commit_icon": "@",
+            "tag_icon": "tag ",
+            "rebase_icon": "rebase ",
+            "cherry_pick_icon": "cherry-pick ",
+            "revert_icon": "revert ",
+            "merge_icon": "merge ",
+            "no_commits_icon": ""
+          }
+        }
+      ]
+    },
+    {
+      "type": "prompt",
+      "alignment": "left",
+      "newline": true,
+      "segments": [
+        {
+          "type": "text",
+          "style": "plain",
+          "foreground": "p:ink",
+          "foreground_templates": ["{{ if ne .Code 0 }}p:red{{ end }}"],
+          "template": ">"
+        }
+      ]
+    }
+  ]
+}
