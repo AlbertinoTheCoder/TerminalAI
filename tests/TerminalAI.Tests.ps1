@@ -801,6 +801,7 @@ InModuleScope TerminalAI {
         BeforeEach {
             Mock Write-Host {}
             [IO.File]::WriteAllText($env:TERMINALAI_SETTINGS, '{"language":"en"}')
+            $script:SettingsStamp = $null
             $script:Override = $null
             $script:WasOff = $false
             Update-State
@@ -808,6 +809,7 @@ InModuleScope TerminalAI {
         }
         AfterAll {
             [IO.File]::WriteAllText($env:TERMINALAI_SETTINGS, '{"language":"en"}')
+            $script:SettingsStamp = $null
             $script:Override = $null
             Update-State
             Update-Language
@@ -845,6 +847,7 @@ InModuleScope TerminalAI {
 
         It 'follows a change from another window before the next prompt' {
             [IO.File]::WriteAllText($env:TERMINALAI_SETTINGS, '{"enabled":false,"language":"it"}')
+            [IO.File]::SetLastWriteTimeUtc($env:TERMINALAI_SETTINGS, [DateTime]::UtcNow.AddSeconds(5))
             & $script:NewPrompt
             $script:Enabled | Should -BeFalse
             $script:WasOff | Should -BeTrue
@@ -855,6 +858,7 @@ InModuleScope TerminalAI {
         It 'keeps its own choice when another window changes' {
             terminalai on
             [IO.File]::WriteAllText($env:TERMINALAI_SETTINGS, '{"enabled":false,"language":"en"}')
+            [IO.File]::SetLastWriteTimeUtc($env:TERMINALAI_SETTINGS, [DateTime]::UtcNow.AddSeconds(5))
             Update-State
             $script:Enabled | Should -BeTrue
         }
@@ -875,6 +879,16 @@ InModuleScope TerminalAI {
             $settings = Read-Settings
             $settings.enabled | Should -Be $Enabled
             $settings.language | Should -Be $Language
+        }
+
+        It 'sees its own changes when they get the same write time' {
+            $time = [DateTime]::UtcNow
+            foreach ($on in $false, $true, $false) {
+                Save-Setting enabled $on
+                [IO.File]::SetLastWriteTimeUtc($env:TERMINALAI_SETTINGS, $time)
+                Update-State
+                $script:Enabled | Should -Be $on
+            }
         }
 
         It 'reads the settings file only after a change' {
@@ -910,6 +924,7 @@ InModuleScope TerminalAI {
             Mock Get-IntegrationState { 'on' }
             Mock Invoke-LocalModel { throw 'must not be called' }
             [IO.File]::WriteAllText($env:TERMINALAI_SETTINGS, '{"language":"en"}')
+            $script:SettingsStamp = $null
             $script:Override = $script:PoshOverride = $null
             $global:_ompExecutable = 'C:\no\oh-my-posh.exe'
             Update-State
@@ -922,6 +937,7 @@ InModuleScope TerminalAI {
             $function:global:prompt = $script:NewPrompt = $script:RealPrompt
             $script:OldPrompt = $script:RealOld
             [IO.File]::WriteAllText($env:TERMINALAI_SETTINGS, '{"language":"en"}')
+            $script:SettingsStamp = $null
             Update-State
         }
 
@@ -1037,6 +1053,7 @@ InModuleScope TerminalAI {
         }
         AfterAll {
             [IO.File]::WriteAllText($env:TERMINALAI_SETTINGS, '{"language":"en"}')
+            $script:SettingsStamp = $null
             Update-State
             Update-Language
         }

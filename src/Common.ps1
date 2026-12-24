@@ -100,6 +100,8 @@ function Save-Setting {
         }
         finally { [IO.File]::Delete($temp) }
     }
+    # Two changes can get the same write time, so the module must not go by that.
+    $script:SettingsStamp = $null
 }
 
 # ------------------------------------------------------------------ languages

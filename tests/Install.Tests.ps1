@@ -184,7 +184,7 @@ Describe 'Setup' {
             $lock = [IO.File]::Open($Profile1, 'Open', 'Read', 'None')
             try {
                 $out = Install @{ ProfilePath = $Profile1, $other }
-                $out | Should -Match 'Could not change .*profile\.ps1'
+                $out | Should -Match '(?s)Could not change\s.*profile\.ps1'
                 $out | Should -Match 'Done\.'
                 [IO.File]::ReadAllText($other) | Should -Match 'Import-Module'
                 { Install } | Should -Throw '*Could not change*'
@@ -533,7 +533,7 @@ Describe 'Setup' {
                 $out = & (Join-Path $Repo 'uninstall.ps1') -InstallDir $Dir -ProfilePath $Profile1, $other -Force 6>&1 | Out-String
             }
             finally { $lock.Dispose() }
-            $out | Should -Match 'Could not change .*profile\.ps1'
+            $out | Should -Match '(?s)Could not change\s.*profile\.ps1'
             $out | Should -Match 'Done\.'
             [IO.File]::ReadAllText($other) | Should -Be ''
             Get-Installed | Should -Be 'theme.omp.json'   # nobody could see whether that profile needs it
@@ -545,7 +545,7 @@ Describe 'Setup' {
             $null = Install @{ OhMyPosh = 'Yes' }
             Set-Answer 'y', ''
             $lock = [IO.File]::Open($Profile1, 'Open', 'Read', 'None')
-            try { Uninstall @{ Force = -not $Asks } | Should -Match 'Could not change .*profile\.ps1' } finally { $lock.Dispose() }
+            try { Uninstall @{ Force = -not $Asks } | Should -Match '(?s)Could not change\s.*profile\.ps1' } finally { $lock.Dispose() }
             $Person.Asked | Should -HaveCount $(if ($Asks) { 2 } else { 0 })
             [IO.File]::ReadAllText($Profile1) | Should -Match '# >>> TerminalAI Oh My Posh >>>'
             Get-Installed | Should -Be 'theme.omp.json'
