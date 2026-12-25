@@ -69,6 +69,24 @@ class Fake {
         $answer, $Person.Answers = $Person.Answers
         $answer
     }
+    # A PC that is strong enough, unless a test changes it. Sizes in GB.
+    Set-Item function:Get-CimInstance {
+        param([string]$ClassName)
+        if ($Computer.Silent) { throw 'WMI is broken' }
+        switch ($ClassName) {
+            'Win32_Processor' { [pscustomobject]@{ Name = 'Test  CPU '; NumberOfLogicalProcessors = $Computer.Threads } }
+            'Win32_PhysicalMemory' { foreach ($stick in $Computer.Sticks) { [pscustomobject]@{ Capacity = [uint64]($stick * 1GB) } } }
+            'Win32_ComputerSystem' { [pscustomobject]@{ TotalPhysicalMemory = [uint64]($Computer.Usable * 1GB) } }
+            'Win32_VideoController' {
+                [pscustomobject]@{ Name = 'Virtual screen'; PNPDeviceID = 'ROOT\DISPLAY\0000'; AdapterRAM = [uint32]::MaxValue }
+                foreach ($card in $Computer.Cards.Keys) { [pscustomobject]@{ Name = $card; PNPDeviceID = 'PCI\VEN_1'; AdapterRAM = [uint32][Math]::Min($Computer.Cards[$card] * 1GB, [uint32]::MaxValue) } }
+            }
+        }
+    }
+    Set-Item function:Get-ItemProperty {
+        [pscustomobject]@{ DriverDesc = 'Removed card'; 'HardwareInformation.qwMemorySize' = [long]24GB }
+        foreach ($card in $Computer.Cards.Keys) { [pscustomobject]@{ DriverDesc = $card; 'HardwareInformation.qwMemorySize' = [long]($Computer.Cards[$card] * 1GB) } }
+    }
     function Set-Answer([string[]]$Text = @()) { $Person.Answers = $Text; $env:TEST_PERSON = 'yes' }
 
     function Install([hashtable]$With = @{}) {
@@ -99,6 +117,7 @@ Describe 'Setup' {
         $null = New-Item -ItemType Directory (Split-Path $Profile1), (Split-Path $Settings), "$Case\local" -Force
         [IO.File]::WriteAllText($Settings, '{"language":"en"}')
         $script:Person = @{ Asked = @(); Answers = @() }
+        $script:Computer = @{ Threads = 12; Sticks = 8, 8; Usable = 15.8; Cards = @{ 'Test GPU' = 8 }; Silent = $false }
         $env:LOCALAPPDATA = "$Case\local"
         $env:PATH = "$FakeBin;$env:windir\System32;$env:windir\System32\WindowsPowerShell\v1.0"
         $env:TERMINALAI_SETTINGS = $Settings
@@ -350,6 +369,79 @@ Describe 'Setup' {
             Get-Run | Should -BeNullOrEmpty
             Test-Path $Dir | Should -BeFalse
             Test-Path $Profile1 | Should -BeFalse
+        }
+
+        It 'shows a strong PC and asks nothing' {
+            Set-Model tags 'ps-helper:latest'
+            Set-Answer
+            $out = Install @{ SkipOllama = $false }
+            $out | Should -Match '\+\s+Processor: Test CPU \(12 threads\)'
+            $out | Should -Match '\+\s+Memory: 16 GB'
+            $out | Should -Match '\+\s+Graphics card: Test GPU \(8 GB\)'
+            $out | Should -Match 'Free disk space: \d+ GB'
+            $out | Should -Match 'TerminalAI .* installed in'
+        }
+
+        It 'counts memory that the graphics part of the processor took, and needs no card' {
+            Set-Model tags 'ps-helper:latest'
+            Set-Answer
+            $Computer.Sticks = 4, 4; $Computer.Usable = 5.9; $Computer.Cards = @{ 'Small GPU' = 2 }
+            $out = Install @{ SkipOllama = $false }
+            $out | Should -Match '\+\s+Memory: 8 GB'
+            $out | Should -Match 'No graphics card with 4 GB or more'
+            $out | Should -Match 'installed in'
+        }
+
+        It 'installs nothing on a weak PC (<Part>) after "<Answer>"' -ForEach @(
+            @{ Part = 'Memory'; Value = @{ Sticks = @(4); Usable = 3.9 }; Text = '!\s+Memory: 4 GB - at least 8 needed'; Answer = '' }
+            @{ Part = 'virtual PC'; Value = @{ Sticks = @(); Usable = 4 }; Text = '!\s+Memory: 4 GB - at least 8 needed'; Answer = 'n' }
+            @{ Part = 'Processor'; Value = @{ Threads = 2 }; Text = '!\s+Processor: Test CPU \(2 threads\) - at least 4 needed'; Answer = 'n' }
+        ) {
+            Set-Model tags
+            foreach ($name in $Value.Keys) { $Computer[$name] = $Value[$name] }
+            Set-Answer $Answer
+            $out = Install @{ SkipOllama = $false }
+            $out | Should -Match $Text
+            $out | Should -Match 'Nothing was installed\.'
+            $Person.Asked | Should -Be '  ? Are you sure you want to install TerminalAI? Your computer is too weak. (y/N)'
+            Test-Path "$Case\log.txt" | Should -BeFalse   # Ollama was not even started
+            Test-Path $Dir | Should -BeFalse
+            Test-Path $Profile1 | Should -BeFalse
+        }
+
+        It 'installs on a weak PC after a yes, and does not ask again for an update' {
+            Set-Model tags 'ps-helper:latest'
+            $Computer.Sticks = @(4); $Computer.Usable = 4
+            Set-Answer 'y'
+            Install @{ SkipOllama = $false } | Should -Match 'installed in'
+            Install @{ SkipOllama = $false } | Should -Match 'its files were refreshed'
+            $Person.Asked | Should -HaveCount 1
+        }
+
+        It 'goes on when nobody can answer' {
+            Set-Model tags 'ps-helper:latest'
+            $Computer.Threads = 1
+            $out = Install @{ SkipOllama = $false }
+            $out | Should -Match 'at least 4 needed'
+            $out | Should -Match 'installed in'
+        }
+
+        It 'does not call a PC weak when Windows tells nothing about it' {
+            Set-Model tags 'ps-helper:latest'
+            Set-Answer
+            $Computer.Silent = $true
+            $out = Install @{ SkipOllama = $false }
+            $out | Should -Not -Match 'Processor|Memory'
+            $out | Should -Match 'installed in'
+        }
+
+        It 'asks in Italian' {
+            Set-Model tags
+            [IO.File]::WriteAllText($Settings, '{"language":"it"}')
+            $Computer.Threads = 2
+            Set-Answer 'no'
+            $null = Install @{ SkipOllama = $false }
+            "$($Person.Asked)" | Should -Match ('Vuoi davvero installare TerminalAI\? Il tuo computer ' + [char]0xE8 + ' troppo debole\.')
         }
 
         It 'stops before the profile when <_> fails' -ForEach 'pull', 'create' {

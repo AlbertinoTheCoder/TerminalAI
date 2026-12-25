@@ -19,6 +19,23 @@ It runs on a small AI model on your own PC. No account, no API key, no cloud. It
 
 <p align="center"><sub>Real answers from a real session, trimmed to fit. The waiting is shortened.</sub></p>
 
+## Requirements
+
+The AI runs on your own PC, so the PC matters.
+
+| | Minimum | Better |
+| --- | --- | --- |
+| Windows | 10 (22H2) or 11, 64-bit | |
+| PowerShell | 5.1, which Windows already has | 7 works too |
+| Processor (CPU) | 4 threads | 6 cores or more |
+| Memory (RAM) | 8 GB | 16 GB |
+| Graphics card (GPU) | not needed | NVIDIA or AMD with 4 GB of its own memory |
+| Free disk space | 8 GB to install, about 5 GB after that | SSD |
+
+While it answers, the model takes about 2 GB of graphics memory, or of normal memory without a graphics card. On our test PC (Ryzen 5 5600G, RTX 2060 SUPER), a short answer took about 5 seconds with the graphics card and 9 without. Long errors take longer, above all without one.
+
+The installer checks all this except the Windows version. If your PC has too little, it asks before it installs anything.
+
 ## Install
 
 Paste this into PowerShell. You do not need to be an administrator.
@@ -31,11 +48,12 @@ Then open a new PowerShell window and make a mistake.
 
 The installer:
 
-1. installs [Ollama](https://ollama.com) if you do not have it (about a 2 GB download)
-2. sets up the AI model, [Ps-Helper](#the-model), if you do not have it (about 1.9 GB)
-3. copies TerminalAI to `%LOCALAPPDATA%\TerminalAI`
-4. backs up your PowerShell profile, then adds one small block at the end of it
-5. asks if you want [Oh My Posh](#oh-my-posh), a nicer prompt. This is optional. It asks only once, and not at all if you already have it
+1. checks if your PC meets the [requirements](#requirements)
+2. installs [Ollama](https://ollama.com) if you do not have it (about a 2 GB download)
+3. sets up the AI model, [Ps-Helper](#the-model), if you do not have it (about 1.9 GB)
+4. copies TerminalAI to `%LOCALAPPDATA%\TerminalAI`
+5. backs up your PowerShell profile, then adds one small block at the end of it
+6. asks if you want [Oh My Posh](#oh-my-posh), a nicer prompt. This is optional. It asks only once, and not at all if you already have it
 
 Everything already in your profile stays. If Windows is blocking profile scripts for your user, which is its default, the installer sets your execution policy to `RemoteSigned` and tells you.
 

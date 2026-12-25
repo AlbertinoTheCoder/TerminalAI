@@ -42,6 +42,65 @@ param(
         $ast.Find({ $args[0] -is [Management.Automation.Language.HashtableAst] }, $false).SafeGetValue()
     }
 
+    function Get-Hardware {
+        # What this PC has. A part that Windows does not tell about stays $null,
+        # and does not count as too little.
+        $pc = @{}
+        try {
+            $cpu = @(Get-CimInstance Win32_Processor -ErrorAction Stop)
+            $pc.Cpu = ("$($cpu[0].Name)" -replace '\s+', ' ').Trim()
+            $pc.Threads = ($cpu | Measure-Object NumberOfLogicalProcessors -Sum).Sum
+        }
+        catch { $null = $_ }
+        try {
+            # The memory sticks. What Windows can use is less when the graphics
+            # card takes a part, but in a virtual machine it is all there is.
+            $sticks = (Get-CimInstance Win32_PhysicalMemory -ErrorAction Ignore | Measure-Object Capacity -Sum).Sum
+            $usable = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory
+            $pc.Memory = [int][Math]::Round([Math]::Max([double]$sticks, [double]$usable) / 1GB)
+        }
+        catch { $null = $_ }
+        try {
+            # Windows stops counting at 4 GB, only the driver's own entry goes on.
+            $drivers = @(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' -ErrorAction Ignore)
+            foreach ($card in Get-CimInstance Win32_VideoController -ErrorAction Stop) {
+                if ("$($card.PNPDeviceID)" -notlike 'PCI\*') { continue }   # a virtual screen
+                $size = @([double]$card.AdapterRAM) + @($drivers | Where-Object { $_.DriverDesc -eq $card.Name } | ForEach-Object { $_.'HardwareInformation.qwMemorySize' -as [double] })
+                $size = [int][Math]::Round(($size | Measure-Object -Maximum).Maximum / 1GB)
+                if (-not $pc.Card -or $size -gt $pc.CardMemory) { $pc.Card = $card.Name; $pc.CardMemory = $size }
+            }
+        }
+        catch { $null = $_ }
+        try { $pc.Free = [int][Math]::Floor(([IO.DriveInfo][IO.Path]::GetPathRoot($env:LOCALAPPDATA)).AvailableFreeSpace / 1GB) } catch { $null = $_ }
+        $pc
+    }
+
+    function Test-Hardware {
+        # Shows what this PC has. $false when it is too weak and the person
+        # would rather stop. The README has the same numbers.
+        $disk = if (Find-Ollama) { 2 } else { 8 }
+        $pc = Get-Hardware
+        $weak = $false
+        Write-Step (Get-Message 'installCheck')
+        $rows = @(
+            , @('installCpu', $pc.Threads, 4, $pc.Cpu)
+            , @('installMemory', $pc.Memory, 8)
+            , @('installDisk', $pc.Free, $disk)
+        )
+        foreach ($row in $rows) {
+            if ($null -eq $row[1]) { continue }
+            $text = Get-Message $row[0] $row[1] $row[3]
+            if ($row[1] -ge $row[2]) { Write-Done $text }
+            else { $weak = $true; Write-Note "$text $(Get-Message 'installNeeds' $row[2])" }
+        }
+        if ($pc.CardMemory -ge 4) { Write-Done (Get-Message 'installCard' $pc.Card $pc.CardMemory) }
+        else { Write-Step (Get-Message 'installNoCard') }
+        Write-Host ''
+        # Whoever has it already made this choice. A script cannot answer, so it goes on.
+        if (-not $weak -or (Test-Path -LiteralPath (Join-Path $InstallDir 'TerminalAI.psd1')) -or -not (Test-Interactive)) { return $true }
+        Confirm-Choice "  ? $(Get-Message 'installWeak')" $false
+    }
+
     function Test-Ollama {
         try { $null = Invoke-RestMethod "$api/api/version" -TimeoutSec 3 -UseBasicParsing; $true } catch { $false }
     }
@@ -228,6 +287,11 @@ param(
         else {
             if ($modulePath -match '[^\x20-\x7e]') { throw (Get-Message 'installPlainPath') }
             $profileModule = "'" + $modulePath.Replace("'", "''") + "'"
+        }
+
+        if (-not $SkipOllama -and -not (Test-Hardware)) {
+            Write-Host "`n  $(Get-Message 'installCancelled')`n" -ForegroundColor Yellow
+            return
         }
 
         # Ollama comes first: if a download fails, the profile has not been touched.
